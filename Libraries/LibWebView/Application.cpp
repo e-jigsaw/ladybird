@@ -1254,6 +1254,37 @@ NonnullRefPtr<BrowsingSession> Application::session_for_new_view(IsPrivate is_pr
     if (is_private == IsPrivate::No)
         return *the().m_default_session;
 
+    // SPIKE(spaces): Profile B keeps its cookies and web storage in a database of its own, next to the default one.
+    if (is_private == IsPrivate::ProfileB) {
+        if (the().m_profile_b_session)
+            return *the().m_profile_b_session;
+
+        auto session = BrowsingSession::create(IsPrivate::ProfileB);
+        auto database_path = LexicalPath::join(profile().paths().data, "SpaceProfileB"sv).string();
+        auto database = Database::Database::create(database_path, "Ladybird"sv);
+        auto migrated_ok = [](auto outcome) { return !outcome.is_error() && outcome.value() == Database::MigrationOutcome::Success; };
+        auto migrated = !database.is_error()
+            && migrated_ok(CookieJar::migrate_schema(*database.value()))
+            && migrated_ok(StorageJar::migrate_schema(*database.value()))
+            && migrated_ok(HSTSStore::migrate_schema(*database.value()));
+        if (migrated) {
+            session->cookie_jar = MUST(CookieJar::create(*database.value()));
+            session->storage_jar = MUST(StorageJar::create(*database.value()));
+            session->hsts_store = MUST(HSTSStore::create(*database.value()));
+        } else {
+            warnln("SPIKE: Unable to open the database of profile B at {}; it will not persist", database_path);
+            session->cookie_jar = CookieJar::create();
+            session->storage_jar = StorageJar::create();
+            session->hsts_store = HSTSStore::create();
+        }
+        session->blob_url_store = make<BlobURLStore>();
+        session->permission_manager = PermissionManager::create_for_private_session(*the().m_default_session->permission_manager);
+        session->permission_manager->register_observer(*the().m_permission_manager_observer);
+        session->permission_manager->on_deadlines_changed = [] { the().schedule_permission_expiry(); };
+        the().m_profile_b_session = session;
+        return session;
+    }
+
     if (auto session = the().m_private_session.strong_ref())
         return *session;
 
@@ -1745,8 +1776,9 @@ ErrorOr<NonnullRefPtr<WebContentPage>> Application::open_page_for_new_tab(IsPriv
         m_spare_web_content_process = nullptr;
 
     RefPtr<WebContentClient> web_content_client;
-    if (is_private == IsPrivate::Yes) {
-        web_content_client = TRY(create_web_content_client(session_for_new_view(IsPrivate::Yes), allocate_page_id()));
+    // SPIKE(spaces): The spare process belongs to the default session, so profile B launches its own, as private does.
+    if (is_private != IsPrivate::No) {
+        web_content_client = TRY(create_web_content_client(session_for_new_view(is_private), allocate_page_id()));
     } else if (m_spare_web_content_process) {
         web_content_client = m_spare_web_content_process.release_nonnull();
         launch_spare_web_content_process();

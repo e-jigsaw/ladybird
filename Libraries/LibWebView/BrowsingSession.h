@@ -24,6 +24,9 @@ namespace WebView {
 enum class IsPrivate : u8 {
     No,
     Yes,
+    // SPIKE(spaces): A second persistent profile, for the windows of Space B. It rides along wherever IsPrivate goes,
+    // so pages that Space B opens stay in it. Code that asks "is this not private?" treats it as private.
+    ProfileB,
 };
 
 // The ordinary session lives as long as the application. A private one is owned by its views and content processes,

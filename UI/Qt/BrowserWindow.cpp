@@ -387,7 +387,7 @@ static void space_did_open_tab(BrowserWindow& owner, Tab& tab)
     if (!tab.space_tab_id().has_value()) {
         tab.set_space_tab_id(s_next_space_tab_id++);
         space_for_each_window([&](BrowserWindow& window) {
-            if (&window != &owner)
+            if (&window != &owner && window.is_private() == owner.is_private())
                 window.insert_space_ghost(window.tab_count(), tab);
         });
     }
@@ -496,7 +496,7 @@ void BrowserWindow::space_populate_ghosts()
     if (!is_space_window())
         return;
     space_for_each_window([&](BrowserWindow& window) {
-        if (&window == this)
+        if (&window == this || window.is_private() != is_private())
             return;
         for (int i = 0; i < window.tab_count(); ++i) {
             auto* tab = window.tab_at(i);
@@ -511,7 +511,7 @@ void BrowserWindow::space_migrate_out()
 {
     BrowserWindow* target = nullptr;
     space_for_each_window([&](BrowserWindow& window) {
-        if (!target && &window != this && window.isVisible())
+        if (!target && &window != this && window.is_private() == is_private() && window.isVisible())
             target = &window;
     });
     if (!target)
@@ -1622,6 +1622,8 @@ void BrowserWindow::update_window_title(QString const& title)
 {
     char const* format = is_private() == WebView::IsPrivate::Yes
         ? "%1 - " BROWSER_PRODUCT_NAME " (Private)"
+        : is_private() == WebView::IsPrivate::ProfileB
+        ? "%1 - " BROWSER_PRODUCT_NAME " (Space B)"
         : "%1 - " BROWSER_PRODUCT_NAME;
     setWindowTitle(QString(format).arg(title));
 }

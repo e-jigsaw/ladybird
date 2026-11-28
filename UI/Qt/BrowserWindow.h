@@ -174,7 +174,8 @@ public:
     void discard_tab(Tab&);
 
     // SPIKE(spaces)
-    bool is_space_window() const { return m_is_private == WebView::IsPrivate::No && m_is_popup_window == IsPopupWindow::No; }
+    // A window's Space is told by its profile: IsPrivate::No is Space A, IsPrivate::ProfileB is Space B.
+    bool is_space_window() const { return m_is_private != WebView::IsPrivate::Yes && m_is_popup_window == IsPopupWindow::No; }
     void space_pull_tab(u64 space_tab_id);
     int space_ghost_index(u64 space_tab_id);
     void insert_space_ghost(int index, Tab& real);

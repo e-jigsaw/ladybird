@@ -3210,6 +3210,10 @@ QMenuBar* Application::create_application_menu_bar(ForBrowserWindow for_browser_
     auto* file_menu = menu_bar->addMenu("&File");
     file_menu->addAction(new_tab_action());
     file_menu->addAction(new_window_action());
+    // SPIKE(spaces)
+    auto* new_space_b_window_action = file_menu->addAction("New Window in Space B");
+    new_space_b_window_action->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_N));
+    QObject::connect(new_space_b_window_action, &QAction::triggered, [] { Application::the().open_new_window(WebView::IsPrivate::ProfileB); });
     file_menu->addAction(new_private_window_action());
     file_menu->addAction(reopen_recently_closed_tab_action());
     if (for_browser_window == ForBrowserWindow::Yes)
