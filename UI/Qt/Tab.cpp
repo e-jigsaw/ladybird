@@ -54,6 +54,7 @@
 #include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QImage>
+#include <QLabel>
 #include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
@@ -1023,6 +1024,33 @@ void Tab::ensure_loaded()
         history = m_window->session().load_tab_history(*m_session_tab_id);
     if (!history.has_value() || view().restore_session_history_from_snapshot(history.release_value()).is_error())
         navigate(deferred_url);
+}
+
+void Tab::make_space_ghost(u64 space_tab_id)
+{
+    m_is_space_ghost = true;
+    m_space_tab_id = space_tab_id;
+
+    auto* tab_layout = static_cast<QBoxLayout*>(layout());
+    auto* label = new QLabel("This tab is open in another window.", this);
+    auto* button = new QPushButton("Bring it here", this);
+    QObject::connect(button, &QPushButton::clicked, this, [this] {
+        m_window->space_pull_tab(*m_space_tab_id);
+    });
+    tab_layout->addStretch();
+    tab_layout->addWidget(label, 0, Qt::AlignHCenter);
+    tab_layout->addWidget(button, 0, Qt::AlignHCenter);
+    tab_layout->addStretch();
+}
+
+void Tab::set_space_ghost_appearance(QString const& title, QIcon const& favicon)
+{
+    m_title = title;
+    m_favicon = favicon;
+    if (m_deferred_tab.has_value()) {
+        m_deferred_tab->title = title;
+        m_deferred_tab->favicon = favicon;
+    }
 }
 
 URL::URL Tab::url() const

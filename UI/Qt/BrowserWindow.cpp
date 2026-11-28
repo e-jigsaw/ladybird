@@ -84,6 +84,9 @@ static constexpr int NATIVE_WINDOW_CONTROL_Y_OFFSET = NATIVE_MACOS_WINDOW_CONTRO
 // in the tab, or else the page.
 static QWidget& focus_widget_for_tab(Tab& tab)
 {
+    // SPIKE(spaces): A ghost has no view to focus.
+    if (!tab.is_loaded())
+        return tab;
     if (auto* location_edit = tab.location_edit_with_parked_editing())
         return *location_edit;
     if (auto* tab_focus_widget = tab.focusWidget(); tab_focus_widget && tab.isAncestorOf(tab_focus_widget))
@@ -340,12 +343,209 @@ static QIcon const& app_icon(WebView::IsPrivate is_private)
     return cached_icon;
 }
 
+// SPIKE(spaces): All ordinary windows show one Space. Each tab of it is real in exactly one window, and a ghost in the
+// others.
+static Vector<QPointer<BrowserWindow>> s_space_windows;
+static bool s_space_busy = false;
+static u64 s_next_space_tab_id = 1;
+
+template<typename Callback>
+static void space_for_each_window(Callback callback)
+{
+    for (auto& window : Vector<QPointer<BrowserWindow>> { s_space_windows }) {
+        if (window)
+            callback(*window);
+    }
+}
+
+static Tab* space_find_real_tab(u64 space_tab_id, BrowserWindow** owner)
+{
+    Tab* found = nullptr;
+    space_for_each_window([&](BrowserWindow& window) {
+        for (int i = 0; !found && i < window.tab_count(); ++i) {
+            auto* tab = window.tab_at(i);
+            if (tab && !tab->is_space_ghost() && tab->space_tab_id() == space_tab_id) {
+                found = tab;
+                *owner = &window;
+            }
+        }
+    });
+    return found;
+}
+
+static void space_sync_ghosts(Tab& real)
+{
+    auto space_tab_id = *real.space_tab_id();
+    space_for_each_window([&](BrowserWindow& window) {
+        if (auto index = window.space_ghost_index(space_tab_id); index >= 0)
+            window.update_space_ghost(index, real.title(), real.tab_icon());
+    });
+}
+
+static void space_did_open_tab(BrowserWindow& owner, Tab& tab)
+{
+    if (!tab.space_tab_id().has_value()) {
+        tab.set_space_tab_id(s_next_space_tab_id++);
+        space_for_each_window([&](BrowserWindow& window) {
+            if (&window != &owner)
+                window.insert_space_ghost(window.tab_count(), tab);
+        });
+    }
+
+    if (!tab.m_space_sync_connected) {
+        tab.m_space_sync_connected = true;
+        QObject::connect(&tab, &Tab::title_changed, &tab, [&tab] { space_sync_ghosts(tab); });
+        QObject::connect(&tab, &Tab::favicon_changed, &tab, [&tab] { space_sync_ghosts(tab); });
+    }
+}
+
+static void space_remove_ghosts(u64 space_tab_id)
+{
+    s_space_busy = true;
+    space_for_each_window([&](BrowserWindow& window) {
+        for (auto index = window.space_ghost_index(space_tab_id); index >= 0; index = window.space_ghost_index(space_tab_id))
+            window.remove_space_ghost_at(index);
+    });
+    s_space_busy = false;
+}
+
+static void space_request_close_real_tab(u64 space_tab_id)
+{
+    BrowserWindow* owner = nullptr;
+    if (auto* real = space_find_real_tab(space_tab_id, &owner))
+        real->request_close();
+}
+
+int BrowserWindow::space_ghost_index(u64 space_tab_id)
+{
+    for (int i = 0; i < m_tabs_container->count(); ++i) {
+        auto* tab = m_tabs_container->tab(i);
+        if (tab && tab->is_space_ghost() && tab->space_tab_id() == space_tab_id)
+            return i;
+    }
+    return -1;
+}
+
+void BrowserWindow::insert_space_ghost(int index, Tab& real)
+{
+    DeferredTab deferred_tab {
+        .session_tab_id = 0,
+        .url = real.url(),
+        .title = real.title(),
+        .favicon = real.tab_icon(),
+        .history = {},
+        .discarded_tab_state_id = {},
+    };
+    auto* ghost = new Tab(this, AK::move(deferred_tab));
+    ghost->clear_session_tab_id();
+    ghost->make_space_ghost(*real.space_tab_id());
+    m_tabs_container->insert_tab(clamp(index, 0, m_tabs_container->count()), ghost, ghost->title());
+    initialize_tab(ghost);
+    tab_title_changed(m_tabs_container->index_of(ghost), ghost->title());
+}
+
+void BrowserWindow::remove_space_ghost_at(int index)
+{
+    auto* tab = m_tabs_container->tab(index);
+    if (!tab || !tab->is_space_ghost())
+        return;
+    uninitialize_tab(tab);
+    m_tabs_container->remove_tab(index);
+    tab->deleteLater();
+    if (m_tabs_container->count() == 0)
+        QTimer::singleShot(0, this, [this] { close(); });
+}
+
+void BrowserWindow::update_space_ghost(int index, QString const& title, QIcon const& favicon)
+{
+    auto* ghost = m_tabs_container->tab(index);
+    if (!ghost || !ghost->is_space_ghost())
+        return;
+    ghost->set_space_ghost_appearance(title, favicon);
+    tab_title_changed(index, title);
+    tab_favicon_changed(index, favicon);
+}
+
+void BrowserWindow::space_pull_tab(u64 space_tab_id)
+{
+    if (s_space_busy)
+        return;
+
+    BrowserWindow* owner = nullptr;
+    auto* real = space_find_real_tab(space_tab_id, &owner);
+    if (!real || owner == this)
+        return;
+    auto ghost_index = space_ghost_index(space_tab_id);
+    if (ghost_index < 0)
+        return;
+
+    s_space_busy = true;
+    // The owner keeps a ghost where the real tab was.
+    auto real_index = owner->tab_index(real);
+    owner->insert_space_ghost(real_index + 1, *real);
+    owner->move_tab_to_window(real_index, *this, ghost_index);
+    if (auto stale_ghost_index = space_ghost_index(space_tab_id); stale_ghost_index >= 0)
+        remove_space_ghost_at(stale_ghost_index);
+    s_space_busy = false;
+
+    m_tabs_container->set_current_tab(real);
+}
+
+void BrowserWindow::space_populate_ghosts()
+{
+    if (!is_space_window())
+        return;
+    space_for_each_window([&](BrowserWindow& window) {
+        if (&window == this)
+            return;
+        for (int i = 0; i < window.tab_count(); ++i) {
+            auto* tab = window.tab_at(i);
+            if (tab && !tab->is_space_ghost() && tab->space_tab_id().has_value() && space_ghost_index(*tab->space_tab_id()) < 0)
+                insert_space_ghost(m_tabs_container->count(), *tab);
+        }
+    });
+}
+
+// A window that closes hands its real tabs to another window of the Space, so closing a window closes no tab.
+void BrowserWindow::space_migrate_out()
+{
+    BrowserWindow* target = nullptr;
+    space_for_each_window([&](BrowserWindow& window) {
+        if (!target && &window != this && window.isVisible())
+            target = &window;
+    });
+    if (!target)
+        return;
+
+    Vector<QPointer<Tab>> real_tabs;
+    for (int i = 0; i < m_tabs_container->count(); ++i) {
+        auto* tab = m_tabs_container->tab(i);
+        if (tab && !tab->is_space_ghost() && tab->space_tab_id().has_value())
+            real_tabs.append(tab);
+    }
+
+    s_space_busy = true;
+    for (auto& tab : real_tabs) {
+        if (!tab)
+            continue;
+        auto space_tab_id = *tab->space_tab_id();
+        auto ghost_index = target->space_ghost_index(space_tab_id);
+        move_tab_to_window(tab_index(tab), *target, ghost_index >= 0 ? ghost_index : target->tab_count());
+        if (auto stale_ghost_index = target->space_ghost_index(space_tab_id); stale_ghost_index >= 0)
+            target->remove_space_ghost_at(stale_ghost_index);
+    }
+    s_space_busy = false;
+}
+
 BrowserWindow::BrowserWindow(Vector<URL::URL> const& initial_urls, IsPopupWindow is_popup_window, WebView::IsPrivate is_private, Optional<u64> hub_view_id, Optional<SessionWindowId> restored_session_window_id)
     : WebView::SettingsObserver(Application::settings())
     , m_is_private(is_private)
     , m_tabs_container(new TabWidget(is_private, this))
     , m_is_popup_window(is_popup_window)
 {
+    if (is_space_window())
+        s_space_windows.append(this);
+
     // NB: The toolbar is made before the rest of the window, so it learns of the session's downloads once it is all here.
     toolbar().update_downloads_button();
 
@@ -473,6 +673,7 @@ BrowserWindow::BrowserWindow(Vector<URL::URL> const& initial_urls, IsPopupWindow
 BrowserWindow::~BrowserWindow()
 {
     qApp->removeEventFilter(this);
+    s_space_windows.remove_all_matching([this](auto& window) { return !window || window.data() == this; });
 
     // NB: A window that goes away while a caller waits on its close check stands in the way of no close.
     if (auto on_complete = AK::move(m_window_close_preflight_on_complete)) {
@@ -910,7 +1111,7 @@ Tab& BrowserWindow::create_new_tab(Web::HTML::ActivateTab activate_tab, TabLocat
 
 void BrowserWindow::initialize_tab(Tab* tab)
 {
-    if (m_session_window_id.has_value() && !tab->session_tab_id().has_value()) {
+    if (m_session_window_id.has_value() && !tab->session_tab_id().has_value() && !tab->is_space_ghost()) {
         auto insertion_index = tab_index(tab);
         SessionStore::TabOpened opened {
             .window_id = m_session_window_id,
@@ -941,6 +1142,9 @@ void BrowserWindow::initialize_tab(Tab* tab)
         QObject::connect(tab, &Tab::loaded, this, [this, tab] { initialize_tab_view(tab); }, Qt::SingleShotConnection);
 
     initialize_tab_buttons(tab);
+
+    if (is_space_window() && !tab->is_space_ghost())
+        space_did_open_tab(*this, *tab);
 }
 
 void BrowserWindow::initialize_tab_view(Tab* tab)
@@ -1051,7 +1255,7 @@ void BrowserWindow::move_tab_to_window(int index, BrowserWindow& target_window, 
     target_window.adopt_tab(*tab, target_index);
     sync_session_tab_order();
 
-    if (m_tabs_container->count() == 0)
+    if (m_tabs_container->count() == 0 && !s_space_busy)
         close();
 }
 
@@ -1099,6 +1303,17 @@ void BrowserWindow::set_current_tab(Tab* tab)
 {
     if (tab == m_current_tab)
         return;
+
+    // SPIKE(spaces): A ghost never becomes the current tab. Selecting one in the active window brings the real tab here.
+    if (tab && tab->is_space_ghost()) {
+        if (m_current_tab && tab_index(m_current_tab) < 0)
+            m_current_tab = nullptr;
+        if (!s_space_busy && isActiveWindow()) {
+            auto space_tab_id = *tab->space_tab_id();
+            QTimer::singleShot(0, this, [this, space_tab_id] { space_pull_tab(space_tab_id); });
+        }
+        return;
+    }
 
     // A restored tab loads only once it's selected.
     if (tab)
@@ -1207,6 +1422,15 @@ bool BrowserWindow::close_tab(int index, SessionStore::KeepForReopening keep_for
 
     auto* tab = m_tabs_container->tab(index);
     m_tabs_container->remove_tab(index);
+
+    // SPIKE(spaces): Closing a tab in any window closes it in the whole Space.
+    if (auto space_tab_id = tab->space_tab_id(); space_tab_id.has_value() && !s_space_busy) {
+        if (tab->is_space_ghost())
+            space_request_close_real_tab(*space_tab_id);
+        else
+            space_remove_ghosts(*space_tab_id);
+    }
+
     if (auto session_tab_id = tab->session_tab_id(); session_tab_id.has_value()) {
         SessionStore::TabClosed closed {
             .tab_id = *session_tab_id,
@@ -2190,6 +2414,11 @@ void BrowserWindow::wheelEvent(QWheelEvent* event)
 
 void BrowserWindow::closeEvent(QCloseEvent* event)
 {
+    if (!m_window_close_approved && !m_space_migrated && is_space_window()) {
+        m_space_migrated = true;
+        space_migrate_out();
+    }
+
     if (!m_window_close_approved) {
         if (m_window_close_coordinator.is_running()) {
             event->ignore();

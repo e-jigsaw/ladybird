@@ -5600,7 +5600,8 @@ void TabWidget::update_vertical_tabs_content_overlay()
     auto left = vertical_tabs_are_on_right() ? 0 : overlap;
     auto right = vertical_tabs_are_on_right() ? overlap : 0;
 
-    if (auto* current = tab(index))
+    // SPIKE(spaces): A ghost can be the current tab of a window, and has no view.
+    if (auto* current = tab(index); current && current->is_loaded())
         current->view().set_vertical_tab_overlay_insets(left, right);
 }
 

@@ -179,6 +179,16 @@ public slots:
     void park_location_editing();
     LocationEdit* location_edit_with_parked_editing() const { return is_loaded() && m_location_edit->has_parked_editing_session() ? m_location_edit : nullptr; }
 
+public:
+    // SPIKE(spaces): A tab belongs to the Space, not to a window. Every other window of the Space shows a ghost of it,
+    // which has no view and brings the real tab over when selected.
+    Optional<u64> space_tab_id() const { return m_space_tab_id; }
+    void set_space_tab_id(u64 id) { m_space_tab_id = id; }
+    bool is_space_ghost() const { return m_is_space_ghost; }
+    void make_space_ghost(u64 space_tab_id);
+    void set_space_ghost_appearance(QString const& title, QIcon const& favicon);
+    bool m_space_sync_connected { false };
+
 signals:
     void title_changed(int id, QString const&);
     void favicon_changed(int id, QIcon const&);
@@ -284,6 +294,9 @@ private:
 
     Optional<SessionTabId> m_session_tab_id;
     Optional<DeferredTab> m_deferred_tab;
+
+    Optional<u64> m_space_tab_id;
+    bool m_is_space_ghost { false };
 };
 
 }

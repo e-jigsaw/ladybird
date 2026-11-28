@@ -173,6 +173,17 @@ public:
     void close_tab_without_keeping_it(int index);
     void discard_tab(Tab&);
 
+    // SPIKE(spaces)
+    bool is_space_window() const { return m_is_private == WebView::IsPrivate::No && m_is_popup_window == IsPopupWindow::No; }
+    void space_pull_tab(u64 space_tab_id);
+    int space_ghost_index(u64 space_tab_id);
+    void insert_space_ghost(int index, Tab& real);
+    void remove_space_ghost_at(int index);
+    void update_space_ghost(int index, QString const& title, QIcon const& favicon);
+    void space_populate_ghosts();
+    void space_migrate_out();
+    bool m_space_migrated { false };
+
     // Pinned tabs always fill the start of the strip: indices [0, pinned_tab_count()).
     int pinned_tab_count() const;
     // The tab joins the end of the pinned group, or the place in it that pinned_index gives.

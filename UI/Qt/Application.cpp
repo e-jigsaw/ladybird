@@ -1525,6 +1525,9 @@ BrowserWindow& Application::new_window(Vector<URL::URL> const& initial_urls, Win
             tab.navigate(initial_urls[initial_url_index - 1]);
     });
 
+    // SPIKE(spaces): A new window shows every tab of the Space.
+    window->space_populate_ghosts();
+
     if (should_focus_location_editor && show_window == ShowWindow::Yes) {
         QTimer::singleShot(0, window, [window] {
             if (auto* tab = window->current_tab())
